@@ -470,14 +470,17 @@ func move(ctx context.Context, fdst fs.Fs, dst fs.Object, remote string, src fs.
 	// See if we have Move available
 	if doMove := fdst.Features().Move; doMove != nil && (SameConfig(src.Fs(), fdst) || (SameRemoteType(src.Fs(), fdst) && (fdst.Features().ServerSideAcrossConfigs || ci.ServerSideAcrossConfigs))) {
 		// Delete destination if it exists and is not the same file as src (could be same file while seemingly different if the remote is case insensitive)
+		// If the backend replaces it atomically, leave it for Move so it survives a failure.
 		if dst != nil {
 			if !transform.Transforming(ctx) {
 				remote = dst.Remote()
 			}
 			if !SameObject(src, dst) {
-				err = DeleteFile(ctx, dst)
-				if err != nil {
-					return newDst, err
+				if !fdst.Features().MoveOverwrites || dst.Remote() != remote {
+					err = DeleteFile(ctx, dst)
+					if err != nil {
+						return newDst, err
+					}
 				}
 			} else if src.Remote() == remote {
 				return newDst, nil
