@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/fstest"
 	"github.com/rclone/rclone/fstest/fstests"
@@ -165,6 +168,51 @@ func (f *Fs) testSetModTimeKeepsHash(t *testing.T) {
 	_ = operations.Purge(ctx, f, dirName)
 }
 
+func (f *Fs) testStickyImport(t *testing.T) {
+	if f.opt.MaxAge <= 0 {
+		t.Skip("hash cache is disabled")
+	}
+	ctx := context.Background()
+	const dirName = "stickyimport_1"
+	files := []string{dirName + "/file1.txt", dirName + "/subdir/file2.txt"}
+	t.Cleanup(func() { _ = operations.Purge(ctx, f, dirName) })
+
+	hashType := f.keepHashes.GetOne()
+	width := hash.Width(hashType, false)
+	wantHashes := []string{strings.Repeat("a", width), strings.Repeat("b", width)}
+
+	for _, file := range files {
+		putFile(ctx, t, f, file, "sticky content")
+		_ = f.pruneHash(file)
+	}
+
+	sumPath := filepath.Join(t.TempDir(), "hashes.sum")
+	sumContent := fmt.Sprintf("%s  %s\n%s  %s\n", wantHashes[0], files[0], wantHashes[1], files[1])
+	require.NoError(t, os.WriteFile(sumPath, []byte(sumContent), 0600))
+
+	for _, hashArg := range []string{strings.ToUpper(hashType.String()), hashType.String()} {
+		t.Run(hashArg, func(t *testing.T) {
+			for _, file := range files {
+				_ = f.pruneHash(file)
+			}
+			_, err := f.Command(ctx, "stickyimport", []string{hashArg, sumPath}, nil)
+			require.NoError(t, err)
+
+			for i, file := range files {
+				raw, err := f.getRawHash(ctx, hashType, file, anyFingerprint, fs.ModTimeNotSupported)
+				require.NoError(t, err)
+				assert.Equal(t, wantHashes[i], raw)
+
+				obj, err := f.NewObject(ctx, file)
+				require.NoError(t, err)
+				got, err := obj.Hash(ctx, hashType)
+				require.NoError(t, err)
+				assert.Equal(t, wantHashes[i], got)
+			}
+		})
+	}
+}
+
 // InternalTest dispatches all internal tests
 func (f *Fs) InternalTest(t *testing.T) {
 	if !kv.Supported() {
@@ -173,6 +221,7 @@ func (f *Fs) InternalTest(t *testing.T) {
 	t.Run("UploadFromCrypt", f.testUploadFromCrypt)
 	t.Run("UpdateStoresHash", f.testUpdateStoresHash)
 	t.Run("SetModTimeKeepsHash", f.testSetModTimeKeepsHash)
+	t.Run("StickyImport", f.testStickyImport)
 }
 
 var _ fstests.InternalTester = (*Fs)(nil)
